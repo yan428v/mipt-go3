@@ -1,0 +1,438 @@
+openapi: 3.0.3
+info:
+  title: Система аналитики личных трат — Gateway API
+  version: 1.0.0
+  description: >
+    HTTP API сервиса Gateway. Все маршруты /api/*, кроме /api/auth/*, требуют JWT
+    в заголовке `Authorization: Bearer <token>`. Ошибки возвращаются в едином формате `{"error": "..."}`.
+servers:
+  - url: http://localhost:8080
+    description: локальный стенд Docker Compose
+
+paths:
+  /ping:
+    get:
+      summary: Проверка, что Gateway запущен
+      responses:
+        "200":
+          description: Сервис работает
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: pong
+
+  /api/auth/register:
+    post:
+      summary: Регистрация пользователя
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "201":
+          description: Пользователь создан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredUser"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: Пользователь с таким именем уже существует
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/auth/login:
+    post:
+      summary: Вход, выдаёт JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200":
+          description: Токен выдан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Неверное имя пользователя или пароль
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/budgets:
+    post:
+      summary: Создать или обновить бюджет категории
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Budget"
+      responses:
+        "201":
+          description: Бюджет сохранён
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Budget"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      summary: Список бюджетов
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Бюджеты, отсортированные по категории
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Budget"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/transactions:
+    post:
+      summary: Добавить транзакцию
+      description: >
+        Если у категории есть бюджет и сумма всех её транзакций вместе с новой превышает лимит,
+        транзакция отклоняется с кодом 409 и не сохраняется.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewTransaction"
+      responses:
+        "201":
+          description: Транзакция сохранена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Превышен бюджет категории
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      summary: Список транзакций
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Транзакции, сначала самые поздние
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Transaction"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/transactions/export.csv:
+    get:
+      summary: Экспорт всех транзакций в CSV
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: CSV с колонками date,amount,category,description
+          content:
+            text/csv:
+              schema:
+                type: string
+                example: |
+                  date,amount,category,description
+                  2025-09-10,450.00,еда,ланч
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/transactions/import:
+    post:
+      summary: Импорт транзакций из CSV
+      description: >
+        Тело запроса — CSV с заголовком `date,amount,category,description`. Каждая строка проверяется
+        и добавляется отдельно; отклонённые строки перечислены в ответе с номером строки файла.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema:
+              type: string
+              example: |
+                date,amount,category,description
+                2025-09-13,350.00,еда,обед
+      responses:
+        "200":
+          description: Сводка импорта
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportResult"
+        "400":
+          description: Файл пуст или заголовок не совпадает с ожидаемым
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/reports/summary:
+    get:
+      summary: Сводный отчёт по расходам за период
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Начало периода включительно
+          schema:
+            type: string
+            format: date
+            example: "2025-09-01"
+        - name: to
+          in: query
+          required: true
+          description: Конец периода включительно
+          schema:
+            type: string
+            format: date
+            example: "2025-09-30"
+      responses:
+        "200":
+          description: Траты по категориям, процент выполнения бюджета и общий итог
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportSummary"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    BadRequest:
+      description: Некорректный JSON или данные не прошли валидацию
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Токен отсутствует, просрочен или подписан другим секретом
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InternalError:
+      description: Внутренняя ошибка
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: "validation failed: amount must be positive, got -5.00"
+
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          example: yan
+        password:
+          type: string
+          description: От 8 до 72 байт
+          example: secret-password
+
+    RegisteredUser:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        username:
+          type: string
+          example: yan
+
+    Token:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          description: JWT (HS256)
+
+    Budget:
+      type: object
+      required: [category, limit]
+      properties:
+        category:
+          type: string
+          example: еда
+        limit:
+          type: number
+          description: Лимит, больше нуля
+          example: 5000
+
+    NewTransaction:
+      type: object
+      required: [amount, category, date]
+      properties:
+        amount:
+          type: number
+          description: Сумма, больше нуля
+          example: 450
+        category:
+          type: string
+          example: еда
+        description:
+          type: string
+          example: ланч
+        date:
+          type: string
+          format: date
+          example: "2025-09-10"
+
+    Transaction:
+      allOf:
+        - type: object
+          required: [id]
+          properties:
+            id:
+              type: integer
+              format: int64
+              example: 1
+        - $ref: "#/components/schemas/NewTransaction"
+
+    CategorySummary:
+      type: object
+      required: [category, spent, budget_limit, budget_used_percent]
+      properties:
+        category:
+          type: string
+          example: еда
+        spent:
+          type: number
+          description: Потрачено в категории за период
+          example: 4500.5
+        budget_limit:
+          type: number
+          nullable: true
+          description: Лимит бюджета категории; null, если бюджета нет
+          example: 6000
+        budget_used_percent:
+          type: number
+          nullable: true
+          description: spent / budget_limit * 100; null, если бюджета нет
+          example: 75.01
+
+    ReportSummary:
+      type: object
+      required: [from, to, categories, total]
+      properties:
+        from:
+          type: string
+          format: date
+          example: "2025-09-01"
+        to:
+          type: string
+          format: date
+          example: "2025-09-30"
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/CategorySummary"
+        total:
+          type: number
+          description: Общий итог расходов за период
+          example: 14500.5
+
+    ImportResult:
+      type: object
+      required: [accepted, rejected, errors]
+      properties:
+        accepted:
+          type: integer
+          example: 3
+        rejected:
+          type: integer
+          example: 1
+        errors:
+          type: array
+          items:
+            type: object
+            required: [line, error]
+            properties:
+              line:
+                type: integer
+                description: Номер строки файла (заголовок — строка 1)
+                example: 4
+              error:
+                type: string
+                example: 'date must be YYYY-MM-DD, got "14.09.2025"'
